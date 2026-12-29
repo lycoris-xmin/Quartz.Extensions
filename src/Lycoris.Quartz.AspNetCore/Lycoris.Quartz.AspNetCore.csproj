@@ -5,6 +5,7 @@
 		<Version>9.1.0</Version>
 		<Authors>lycoris</Authors>
 		<PackageReadmeFile>Readme.md</PackageReadmeFile>
+		<PackageIcon>lycoris.png</PackageIcon>
 		<RepositoryUrl>https://github.com/lycoris-xmin/Quartz.Extensions</RepositoryUrl>
 		<Description>Lycoris.Quartz 的 ASP.NET Core 运维适配，提供可配置的 Quartz HTTP API、Dashboard、健康检查端点及授权策略。</Description>
 		<PackageId>Lycoris.Quartz.AspNetCore</PackageId>
@@ -26,5 +27,6 @@
 		<None Include="buildTransitive\Lycoris.Quartz.AspNetCore.props" Pack="true" PackagePath="build\" />
 		<None Include="..\..\Readme.md" Pack="true" PackagePath="\" />
 		<None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
+		<None Include="..\..\assets\lycoris.png" Pack="true" PackagePath="\" />
 	</ItemGroup>
 </Project>
