@@ -1,26 +1,46 @@
 using Lycoris.Quartz;
+using Lycoris.Quartz.AspNetCore;
 using Microsoft.AspNetCore.Mvc;
 using QuartzSample;
 
 var builder = WebApplication.CreateBuilder(args);
 
-//
-builder.Services.AddQuartzSchedulerCenter(opt => opt.EnableRunStandbyJobOnApplicationStart = true)
-                .AddQuartzSchedulerJob<TestJob>()
-                .AddQuartzSchedulerJob<TestJob2>()
-                .AddQuartzSchedulerJob<TestJob3>(opt =>
-                {
-                    opt.JobName = "��������3";
-                    opt.Trigger = QuartzTriggerEnum.SIMPLE;
-                    opt.IntervalSecond = 10;
-                    opt.Standby = true;
-                });
+builder.Services.AddQuartzSchedulerCenter(opt =>
+{
+    opt.EnableRunStandbyJobOnApplicationStart = true;
+    opt.EnableHealthChecks = true;
+    opt.EnableJobLogScope = true;
+    opt.HealthCheckConfiguration = check =>
+    {
+        check.Tags.Add("ready");
+        check.StaleFiringTolerance = 3;
+    };
+})
+.AddQuartzSchedulerJob<TestJob>()
+.AddQuartzSchedulerJob<TestJob2>()
+.AddQuartzSchedulerJob<TestJob3>(opt =>
+{
+    opt.JobName = "测试任务3";
+    opt.Trigger = QuartzTriggerEnum.SIMPLE;
+    opt.IntervalSecond = 10;
+    opt.Standby = true;
+})
+.AddQuartzSchedulerJob<TestJob4>()
+.AddQuartzSchedulerJob<TestJob5>();
 
-// Add services to the container.
+// 示例环境显式允许匿名；生产环境应配置认证/授权策略或删除 AllowAnonymous 配置。
+builder.Services.AddQuartzSchedulerCenterWeb(opt =>
+{
+    opt.EnableHttpApi = true;
+    opt.HttpApiAllowAnonymous = true;
+    opt.EnableDashboard = true;
+    opt.DashboardAllowAnonymous = true;
+    opt.DashboardApplicationName = "QuartzSample";
+});
 
 var app = builder.Build();
 
-// Configure the HTTP request pipeline.
+app.MapQuartzSchedulerCenterWeb();
 
 var summaries = new[]
 {
@@ -31,7 +51,7 @@ app.MapGet("/weatherforecast", async ([FromServices] IQuartzSchedulerCenter cent
 {
     for (int i = 0; i < 10; i++)
     {
-        await center.AddOnceJobAsync<TestJob3>($"������������-{i}");
+        await center.AddOnceJobAsync<TestJob3>($"测试启动参数-{i}");
     }
 
     var forecast = Enumerable.Range(1, 5).Select(index =>

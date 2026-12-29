@@ -1,4 +1,4 @@
-﻿using Quartz;
+using Quartz;
 using System;
 
 namespace Lycoris.Quartz
@@ -42,6 +42,11 @@ namespace Lycoris.Quartz
         /// CRON表达式
         /// </summary>
         public string Cron { get; set; }
+
+        /// <summary>
+        /// RFC 5545 重复规则（RRULE）
+        /// </summary>
+        public string RecurrenceRule { get; set; }
 
         /// <summary>
         /// 间隔秒数

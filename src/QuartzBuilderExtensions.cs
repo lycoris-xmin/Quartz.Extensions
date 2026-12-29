@@ -74,6 +74,37 @@ namespace Lycoris.Quartz
             // 任务类在 AddQuartzSchedulerJob 中注册为 Scoped，Quartz 会为每次执行创建独立作用域。
             services.AddQuartz(options, quartz =>
             {
+                if (builder.TraceRootStoreOperations.HasValue
+                    || builder.RecordExceptionSpanEvents.HasValue
+                    || builder.PropagateTraceContext.HasValue)
+                {
+                    quartz.ConfigureScheduler(scheduler =>
+                    {
+                        if (builder.TraceRootStoreOperations.HasValue)
+                            scheduler.TraceRootStoreOperations = builder.TraceRootStoreOperations.Value;
+
+                        if (builder.RecordExceptionSpanEvents.HasValue)
+                            scheduler.RecordExceptionSpanEvents = builder.RecordExceptionSpanEvents.Value;
+
+                        if (builder.PropagateTraceContext.HasValue)
+                            scheduler.PropagateTraceContext = builder.PropagateTraceContext.Value;
+                    });
+                }
+
+                if (builder.EnableJobLogScope)
+                    quartz.AddJobLogScope();
+
+                if (builder.EnableHealthChecks)
+                {
+                    quartz.AddQuartzHealthChecks(healthCheck =>
+                    {
+                        if (!healthCheck.Tags.Contains("quartz"))
+                            healthCheck.Tags.Add("quartz");
+
+                        builder.HealthCheckConfiguration?.Invoke(healthCheck);
+                    });
+                }
+
                 quartz.AddJobListener<JobListener>(Array.Empty<IMatcher<JobKey>>());
 
                 foreach (var configureListener in builder.SchedulerListenerConfigurations)
@@ -222,7 +253,10 @@ namespace Lycoris.Quartz
                 RunTimes = s.RunTimes,
                 JobGroup = string.IsNullOrEmpty(s.JobGroup) ? QuartzConstant.JOB_DEFAULT_GROUP : s.JobGroup,
                 JobName = s.JobName,
-                CronRunOnProceed = s.CronRunOnProceed
+                CronRunOnProceed = s.CronRunOnProceed,
+                CronFormat = s.CronFormat,
+                TimeZoneId = s.TimeZoneId,
+                RecurrenceRule = s.RecurrenceRule
             };
         }
     }

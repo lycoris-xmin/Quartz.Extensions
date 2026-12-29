@@ -4,9 +4,11 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Lycoris.Quartz.AspNetCore\Lycoris.Quartz.AspNetCore.csproj" />
     <ProjectReference Include="..\..\src\Lycoris.Quartz.csproj" />
   </ItemGroup>
 

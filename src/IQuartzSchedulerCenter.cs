@@ -1,7 +1,8 @@
-﻿using Lycoris.Quartz.Options;
+using Lycoris.Quartz.Options;
 using Quartz;
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Lycoris.Quartz
@@ -174,5 +175,38 @@ namespace Lycoris.Quartz
         /// <param name="jobGroup"></param>
         /// <returns></returns>
         Task<JobDetailModel> GetJobDetailsAsync(string jobName, string jobGroup = null);
+
+        /// <summary>
+        /// 分页查询任务
+        /// </summary>
+        /// <param name="query"></param>
+        /// <param name="cancellationToken"></param>
+        /// <returns></returns>
+        Task<PagedResult<JobHeader>> QueryJobsAsync(JobQuery query = null, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// 分页查询触发器
+        /// </summary>
+        /// <param name="query"></param>
+        /// <param name="cancellationToken"></param>
+        /// <returns></returns>
+        Task<PagedResult<TriggerHeader>> QueryTriggersAsync(TriggerQuery query = null, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// 查询正在执行的任务实例
+        /// </summary>
+        /// <param name="query"></param>
+        /// <param name="cancellationToken"></param>
+        /// <returns></returns>
+        Task<PagedResult<FireInstance>> QueryFireInstancesAsync(FireInstanceQuery query = null, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// 获取触发器状态；作业执行中返回 TriggerState.Executing
+        /// </summary>
+        /// <param name="jobName"></param>
+        /// <param name="jobGroup"></param>
+        /// <param name="cancellationToken"></param>
+        /// <returns></returns>
+        Task<TriggerState> GetTriggerStateAsync(string jobName, string jobGroup = "", CancellationToken cancellationToken = default);
     }
 }

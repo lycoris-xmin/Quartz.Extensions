@@ -4,6 +4,7 @@ using Lycoris.Quartz.Constant;
 using Lycoris.Quartz.Listener;
 using Lycoris.Quartz.Options;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Quartz;
 
@@ -146,6 +147,172 @@ public sealed class QuartzUpgradeTests
         var trigger = Assert.Single(await host.Scheduler.GetTriggersOfJob(new JobKey("cron-job", QuartzConstant.JOB_DEFAULT_GROUP)));
         var cronTrigger = Assert.IsAssignableFrom<ICronTrigger>(trigger);
         Assert.Equal(CronTriggerMisfireInstruction.DoNothing, cronTrigger.MisfireInstruction);
+    }
+
+    [Fact]
+    public async Task RecurrenceAndUnixCronJobs_AreScheduledWithQuartz4Triggers()
+    {
+        await using var host = await SchedulerHost.CreateAsync(services =>
+        {
+            services.AddQuartzSchedulerJob<RecurrenceManualJob>();
+            services.AddQuartzSchedulerJob<UnixCronManualJob>();
+        });
+
+        await host.StartAsync();
+        await host.Center.AddJobAsync<RecurrenceManualJob>();
+        await host.Center.AddJobAsync<UnixCronManualJob>();
+
+        var recurrence = await host.Center.GetJobDetailsAsync("recurrence-job", QuartzConstant.JOB_DEFAULT_GROUP);
+        Assert.NotNull(recurrence);
+        Assert.Equal(QuartzTriggerEnum.RECURRENCE, recurrence.TriggerType);
+        Assert.Equal("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO", recurrence.RecurrenceRule);
+        Assert.Equal(TriggerState.Normal, recurrence.Status);
+
+        var recurrenceTrigger = Assert.Single(await host.Scheduler.GetTriggersOfJob(
+            new JobKey("recurrence-job", QuartzConstant.JOB_DEFAULT_GROUP)));
+        var rruleTrigger = Assert.IsAssignableFrom<IRecurrenceTrigger>(recurrenceTrigger);
+        Assert.Equal("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO", rruleTrigger.RecurrenceRule);
+        Assert.Equal(RecurrenceTriggerMisfireInstruction.DoNothing, rruleTrigger.MisfireInstruction);
+        Assert.Equal("Asia/Shanghai", rruleTrigger.TimeZone.Id);
+
+        var unixCron = await host.Center.GetJobDetailsAsync("unix-cron-job", QuartzConstant.JOB_DEFAULT_GROUP);
+        Assert.NotNull(unixCron);
+        Assert.Equal(QuartzTriggerEnum.CRON, unixCron.TriggerType);
+        Assert.Equal("0 0 4 ? * MON", unixCron.Cron);
+
+        var cronTrigger = Assert.Single(await host.Scheduler.GetTriggersOfJob(
+            new JobKey("unix-cron-job", QuartzConstant.JOB_DEFAULT_GROUP)));
+        var unixTrigger = Assert.IsAssignableFrom<ICronTrigger>(cronTrigger);
+        Assert.Equal("0 0 4 ? * MON", unixTrigger.CronExpressionString);
+        Assert.Equal("UTC", unixTrigger.TimeZone.Id);
+        Assert.NotNull(unixTrigger.NextFireTimeUtc);
+    }
+
+    [Fact]
+    public async Task QueryApis_ReturnPagedResultsWithTotals()
+    {
+        await using var host = await SchedulerHost.CreateAsync(services =>
+        {
+            services.AddQuartzSchedulerJob<ManualLifecycleJob>();
+        });
+
+        await host.StartAsync();
+        for (var i = 0; i < 3; i++)
+        {
+            await host.Center.AddJobAsync<ManualLifecycleJob>(new QuartzSchedulerOption
+            {
+                JobName = $"query-job-{i}",
+                JobGroup = "query-group",
+                Trigger = QuartzTriggerEnum.SIMPLE,
+                IntervalSecond = 60,
+                BeginTime = DateTimeOffset.Now.AddHours(1)
+            });
+        }
+
+        var jobs = await host.Center.QueryJobsAsync(new JobQuery
+        {
+            Group = GroupMatcher<JobKey>.GroupEquals("query-group"),
+            Take = 2,
+            IncludeTotalCount = true
+        });
+
+        Assert.Equal(2, jobs.Items.Count);
+        Assert.Equal(3, jobs.TotalCount);
+        Assert.True(jobs.HasMore);
+
+        var nextJobs = await host.Center.QueryJobsAsync(new JobQuery
+        {
+            Group = GroupMatcher<JobKey>.GroupEquals("query-group"),
+            Skip = 2,
+            Take = 2,
+            IncludeTotalCount = true
+        });
+        Assert.Single(nextJobs.Items);
+        Assert.False(nextJobs.HasMore);
+
+        var triggers = await host.Center.QueryTriggersAsync(new TriggerQuery
+        {
+            Group = GroupMatcher<TriggerKey>.GroupEquals("query-group"),
+            Take = 2,
+            IncludeTotalCount = true
+        });
+        Assert.Equal(2, triggers.Items.Count);
+        Assert.Equal(3, triggers.TotalCount);
+        Assert.True(triggers.HasMore);
+        Assert.All(triggers.Items, item => Assert.Equal("query-group", item.Key.Group));
+    }
+
+    [Fact]
+    public async Task TriggerState_ReportsExecutingAndRunningFireInstances()
+    {
+        var state = new BlockingJobState();
+
+        await using var host = await SchedulerHost.CreateAsync(services =>
+        {
+            services.AddSingleton(state);
+            services.AddQuartzSchedulerJob<BlockingJob>();
+        });
+
+        await host.StartAsync();
+        await host.Center.AddJobAsync<BlockingJob>(new QuartzSchedulerOption
+        {
+            JobName = "blocking-job",
+            JobGroup = "running-group",
+            Trigger = QuartzTriggerEnum.SIMPLE,
+            IntervalSecond = 60,
+            BeginTime = DateTimeOffset.Now.AddSeconds(1)
+        });
+
+        try
+        {
+            await state.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(TriggerState.Executing, await host.Center.GetTriggerStateAsync("blocking-job", "running-group"));
+
+            var running = await host.Center.QueryFireInstancesAsync(new FireInstanceQuery
+            {
+                Job = new JobKey("blocking-job", "running-group")
+            });
+            Assert.Contains(running.Items, x => x.JobKey == new JobKey("blocking-job", "running-group"));
+        }
+        finally
+        {
+            state.Release.TrySetResult();
+        }
+
+        await WaitUntilAsync(
+            () => host.Center.GetTriggerStateAsync("blocking-job", "running-group").GetAwaiter().GetResult() != TriggerState.Executing,
+            "the blocking job did not finish");
+    }
+
+    [Fact]
+    public async Task HealthChecks_ReportSchedulerReadiness()
+    {
+        var services = new ServiceCollection();
+        services.AddQuartzSchedulerCenter(options =>
+        {
+            options.EnableHealthChecks = true;
+            options.HealthCheckConfiguration = check => check.Tags.Add("ready");
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var healthChecks = provider.GetRequiredService<HealthCheckService>();
+        var center = provider.GetRequiredService<IQuartzSchedulerCenter>();
+        var scheduler = provider.GetRequiredService<IScheduler>();
+
+        var before = await healthChecks.CheckHealthAsync(registration => registration.Tags.Contains("quartz"));
+        Assert.Equal(HealthStatus.Unhealthy, before.Status);
+        Assert.Contains(before.Entries, entry => entry.Value.Tags.Contains("ready"));
+
+        await center.StartScheduleAsync();
+        var after = await healthChecks.CheckHealthAsync(registration => registration.Tags.Contains("quartz"));
+        Assert.Equal(HealthStatus.Healthy, after.Status);
+
+        await center.StopScheduleAsync();
+        var standby = await healthChecks.CheckHealthAsync(registration => registration.Tags.Contains("quartz"));
+        Assert.Equal(HealthStatus.Degraded, standby.Status);
+
+        await scheduler.Shutdown(waitForJobsToComplete: true);
     }
 
     [Fact]
@@ -435,6 +602,52 @@ public sealed class ManualLifecycleJob : BaseQuartzJob
 public sealed class CronManualJob : IJob
 {
     public ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default) => default;
+}
+
+[QuartzJob(
+    "recurrence-job",
+    Trigger = QuartzTriggerEnum.RECURRENCE,
+    RecurrenceRule = "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO",
+    TimeZoneId = "Asia/Shanghai",
+    Standby = true)]
+public sealed class RecurrenceManualJob : IJob
+{
+    public ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default) => default;
+}
+
+[QuartzJob(
+    "unix-cron-job",
+    Trigger = QuartzTriggerEnum.CRON,
+    Cron = "0 4 * * 1",
+    CronFormat = global::Quartz.CronFormat.Unix,
+    TimeZoneId = "UTC",
+    Standby = true)]
+public sealed class UnixCronManualJob : IJob
+{
+    public ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default) => default;
+}
+
+public sealed class BlockingJobState
+{
+    public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+}
+
+[QuartzJob("blocking-job", JobGroup = "running-group", Trigger = QuartzTriggerEnum.SIMPLE, IntervalSecond = 60, Standby = true)]
+public sealed class BlockingJob : IJob
+{
+    private readonly BlockingJobState _state;
+
+    public BlockingJob(BlockingJobState state)
+    {
+        _state = state;
+    }
+
+    public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default)
+    {
+        _state.Started.TrySetResult();
+        await _state.Release.Task.WaitAsync(cancellationToken);
+    }
 }
 
 public sealed class ListenerState

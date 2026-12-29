@@ -7,6 +7,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Lycoris.Quartz.Services
@@ -77,6 +78,9 @@ namespace Lycoris.Quartz.Services
                 Cron = settings.Cron,
                 IntervalSecond = settings.IntervalSecond,
                 RunTimes = settings.RunTimes,
+                CronFormat = settings.CronFormat,
+                TimeZoneId = settings.TimeZoneId,
+                RecurrenceRule = settings.RecurrenceRule,
                 JobGroup = string.IsNullOrEmpty(settings.JobGroup) ? QuartzConstant.JOB_DEFAULT_GROUP : settings.JobGroup,
                 JobName = settings.JobName
             };
@@ -117,7 +121,8 @@ namespace Lycoris.Quartz.Services
                 sche.JobGroup = QuartzConstant.JOB_DEFAULT_GROUP;
 
             if ((sche.Trigger == QuartzTriggerEnum.SIMPLE && sche.IntervalSecond <= 0)
-                || (sche.Trigger == QuartzTriggerEnum.CRON && string.IsNullOrEmpty(sche.Cron)))
+                || (sche.Trigger == QuartzTriggerEnum.CRON && string.IsNullOrEmpty(sche.Cron))
+                || (sche.Trigger == QuartzTriggerEnum.RECURRENCE && string.IsNullOrEmpty(sche.RecurrenceRule)))
                 throw new QuartzOptionException(sche.JobType, sche.Trigger);
 
             // 检查任务是否已存在
@@ -142,9 +147,12 @@ namespace Lycoris.Quartz.Services
 
             var job = jobBuilder.Build();
 
-            var trigger = sche.Trigger == QuartzTriggerEnum.CRON
-                ? QuartzTriggerFactory.CreateCronTrigger(sche)
-                : QuartzTriggerFactory.CreateSimpleTrigger(sche);
+            var trigger = sche.Trigger switch
+            {
+                QuartzTriggerEnum.CRON => QuartzTriggerFactory.CreateCronTrigger(sche),
+                QuartzTriggerEnum.RECURRENCE => QuartzTriggerFactory.CreateRecurrenceTrigger(sche),
+                _ => QuartzTriggerFactory.CreateSimpleTrigger(sche)
+            };
 
             // 安排触发器开始作业
             await scheduler.ScheduleJob(job, trigger);
@@ -476,9 +484,15 @@ namespace Lycoris.Quartz.Services
 
             if (trigger != null)
             {
-                data.TriggerType = trigger is ISimpleTrigger ? QuartzTriggerEnum.SIMPLE : QuartzTriggerEnum.CRON;
+                data.TriggerType = trigger switch
+                {
+                    ISimpleTrigger => QuartzTriggerEnum.SIMPLE,
+                    IRecurrenceTrigger => QuartzTriggerEnum.RECURRENCE,
+                    _ => QuartzTriggerEnum.CRON
+                };
                 data.Status = await scheduler.GetTriggerState(trigger.Key);
                 data.Cron = (trigger as ICronTrigger)?.CronExpressionString;
+                data.RecurrenceRule = (trigger as IRecurrenceTrigger)?.RecurrenceRule;
                 data.IntervalSeconds = (int)Math.Ceiling((trigger as ISimpleTrigger)?.RepeatInterval.TotalSeconds ?? 0);
                 data.RunTimes = (trigger as ISimpleTrigger)?.RepeatCount ?? 0;
                 data.BeginTime = trigger.StartTimeUtc.LocalDateTime;
@@ -501,6 +515,48 @@ namespace Lycoris.Quartz.Services
             data.RunCount = runCount;
 
             return data;
+        }
+
+        /// <summary>
+        /// 分页查询任务。可通过 <see cref="JobQuery"/> 的 Skip、Take、IncludeTotalCount 控制分页。
+        /// </summary>
+        /// <param name="query"></param>
+        /// <param name="cancellationToken"></param>
+        /// <returns></returns>
+        public async Task<PagedResult<JobHeader>> QueryJobsAsync(JobQuery query = null, CancellationToken cancellationToken = default)
+            => await scheduler.QueryJobs(query ?? new JobQuery(), cancellationToken);
+
+        /// <summary>
+        /// 分页查询触发器。返回的 TriggerHeader 包含状态与下次触发时间。
+        /// </summary>
+        /// <param name="query"></param>
+        /// <param name="cancellationToken"></param>
+        /// <returns></returns>
+        public async Task<PagedResult<TriggerHeader>> QueryTriggersAsync(TriggerQuery query = null, CancellationToken cancellationToken = default)
+            => await scheduler.QueryTriggers(query ?? new TriggerQuery(), cancellationToken);
+
+        /// <summary>
+        /// 查询当前正在执行的任务实例，集群数据库存储下可看到集群内各节点。
+        /// </summary>
+        /// <param name="query"></param>
+        /// <param name="cancellationToken"></param>
+        /// <returns></returns>
+        public async Task<PagedResult<FireInstance>> QueryFireInstancesAsync(FireInstanceQuery query = null, CancellationToken cancellationToken = default)
+            => await scheduler.QueryFireInstances(query ?? new FireInstanceQuery(), cancellationToken);
+
+        /// <summary>
+        /// 获取触发器状态。作业执行中返回 <see cref="TriggerState.Executing"/>。
+        /// </summary>
+        /// <param name="jobName"></param>
+        /// <param name="jobGroup"></param>
+        /// <param name="cancellationToken"></param>
+        /// <returns></returns>
+        public async Task<TriggerState> GetTriggerStateAsync(string jobName, string jobGroup = "", CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrEmpty(jobGroup))
+                jobGroup = QuartzConstant.JOB_DEFAULT_GROUP;
+
+            return await scheduler.GetTriggerState(new TriggerKey(jobName, jobGroup), cancellationToken);
         }
 
         private static bool IsInStandbyMode(SchedulerStatus status)

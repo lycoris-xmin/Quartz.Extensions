@@ -2,7 +2,7 @@
 	<PropertyGroup>
 		<TargetFramework>net10.0</TargetFramework>
 		<GenerateDocumentationFile>True</GenerateDocumentationFile>
-		<Version>9.0.0</Version>
+		<Version>9.1.0</Version>
 		<Authors>lycoris</Authors>
 		<PackageReadmeFile>Readme.md</PackageReadmeFile>
 		<RepositoryUrl>https://github.com/lycoris-xmin/Quartz.Extensions</RepositoryUrl>
@@ -27,5 +27,8 @@
 		<PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
 		<PackageReference Include="Quartz" Version="4.10.1" />
 		<PackageReference Include="Microsoft.Extensions.Options" Version="10.0.16" />
+	</ItemGroup>
+	<ItemGroup>
+		<Compile Remove="Lycoris.Quartz.AspNetCore\**\*.cs" />
 	</ItemGroup>
 </Project>

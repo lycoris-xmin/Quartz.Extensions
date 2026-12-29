@@ -9,7 +9,7 @@
 
 ## 从 8.x 升级到 9.x
 
-`Lycoris.Quartz` 9.0.0 将 Quartz.NET 从 3.x 升级到了 4.10.1，因此包含以下必要变更：
+`Lycoris.Quartz` 9.1.0 将 Quartz.NET 从 3.x 升级到了 4.10.1，因此包含以下必要变更：
 
 - **目标框架**：由 `netstandard2.0` 调整为 `net10.0`，不再支持 .NET Framework 或 .NET 6 等项目。
 - **自定义任务**：直接实现 `IJob` 的任务必须使用 Quartz 4 的签名 `public ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default)`；继承 `BaseQuartzJob` 的任务仍重写 `Task DoWorkAsync()` 即可。
@@ -18,6 +18,7 @@
 - **`BaseQuartzJob` 并发策略**：Quartz 4 的编译期检查要求同时使用 `[PersistJobDataAfterExecution]` 和 `[DisallowConcurrentExecution]`，因此基类现在默认禁止同一任务并发执行。
 - **JobDataMap**：Quartz 4 不再允许 `map.Get/Put`，扩展方法内部已改用索引器和 `TryGetValue`。通过 `AddJobDataMap<T>` 写入的自定义对象会保存为 JSON 字符串，读取时由 `GetJobDataMap<T>` 反序列化；错误信息改为保存可持久化的字符串。
 - **数据库持久化**：Quartz 3.x 的表结构不能直接被 Quartz 4 使用。升级前必须执行官方迁移脚本（3.x → 4.0，以及 4.2 / 4.3 / 4.6 / 4.7 / 4.9 的增量脚本），并检查 Cron 表达式和旧数据序列化方式，详见 [Quartz.NET 4 升级文档](https://www.quartz-scheduler.net/docs/4.x/upgrade/) 与 [数据库升级脚本](https://github.com/quartznet/quartznet/tree/main/database/migrations)。
+- **新增运维能力**：核心包新增分页查询、RRULE、Unix cron、健康检查与 OpenTelemetry/日志配置；新增可选包 `Lycoris.Quartz.AspNetCore` 承载可配置授权的 HTTP API、Dashboard 和健康检查端点。
 
 ---
 
@@ -27,8 +28,12 @@
 # .NET CLI
 dotnet add package Lycoris.Quartz
 
+# 可选：ASP.NET Core 运维界面（HTTP API / Dashboard / 健康检查端点）
+dotnet add package Lycoris.Quartz.AspNetCore
+
 # Package Manager
 Install-Package Lycoris.Quartz
+Install-Package Lycoris.Quartz.AspNetCore
 ```
 
 ## 快速开始
@@ -277,6 +282,186 @@ var jobDetail = await center.GetJobDetailsAsync("jobName");          // 获取�
 
 ---
 
+## Quartz 4 运维与调度增强
+
+### Web 运维：HTTP API、Dashboard、健康检查
+
+Web 相关能力位于可选包 `Lycoris.Quartz.AspNetCore`，核心包 `Lycoris.Quartz` 保持无 ASP.NET Core 依赖，Worker/控制台项目不需要安装它。
+
+```csharp
+using Lycoris.Quartz;
+using Lycoris.Quartz.AspNetCore;
+
+builder.Services.AddQuartzSchedulerCenter(opt =>
+{
+    opt.EnableHealthChecks = true;
+    opt.HealthCheckConfiguration = check =>
+    {
+        check.Tags.Add("ready");
+        check.StaleFiringTolerance = 3;
+    };
+    opt.EnableJobLogScope = true;
+});
+
+builder.Services.AddQuartzSchedulerCenterWeb(opt =>
+{
+    opt.EnableHttpApi = true;
+    opt.HttpApiAuthorizationPolicy = "SchedulerAdmins"; // 也可配置 Operation/Scheduler 策略
+    opt.HttpApiReadOnly = true;
+
+    opt.EnableDashboard = true;
+    opt.DashboardAuthorizationPolicy = "SchedulerAdmins";
+    opt.DashboardApplicationName = "My Admin";
+    opt.DashboardApplicationPath = "/admin";
+
+    // 需核心包已开启 EnableHealthChecks
+    opt.HealthCheckPath = "/health/quartz";
+});
+
+var app = builder.Build();
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapQuartzSchedulerCenterWeb();
+app.Run();
+```
+
+安全默认值：
+
+- `EnableHttpApi` 和 `EnableDashboard` 默认均为 `false`。
+- 开启后如果既未配置授权策略（`HttpApiAuthorizationPolicy` / `DashboardAuthorizationPolicy` / 应用 `FallbackPolicy`），也未设置 `RequireAuthorization` 开关或显式允许匿名，Quartz 会在启动时拒绝启动；可设置策略、设置 `HttpApiRequireAuthorization` / `DashboardRequireAuthorization` 为 `true` 要求已认证用户，或仅在开发环境显式允许匿名。
+- 只有显式设置 `HttpApiAllowAnonymous = true` 或 `DashboardAllowAnonymous = true` 才会放行匿名访问，不要在生产环境随意打开。
+- `MapQuartzSchedulerCenterWeb()` 默认调用 `UseAntiforgery()` 和 `MapStaticAssets()`（Dashboard 需要静态资源）。若应用已自行调用，可分别设置 `UseAntiforgery = false`、`MapDashboardStaticAssets = false`。
+- Dashboard 静态资源需要项目属性 `RequiresAspNetWebAssets=true`；`Lycoris.Quartz.AspNetCore` 包通过 `buildTransitive` 自动设置，直接引用源码项目时需自行在 csproj 中添加。
+
+常用 `QuartzWebOptions` 配置：
+
+| 配置 | 说明 |
+|------|------|
+| `EnableHttpApi` / `HttpApiPath` | 开启 HTTP API，默认路径 `/quartz-api` |
+| `HttpApiAllowAnonymous` / `HttpApiAuthorizationPolicy` | 匿名放行或指定入口授权策略 |
+| `HttpApiRequireAuthorization` | 未指定策略时是否要求已认证用户；与上面两项都不设置时 Quartz 启动会拒绝 |
+| `HttpApiReadOnly` | HTTP API 只读 |
+| `HttpApiOperationAuthorizationPolicy` / `HttpApiSchedulerAuthorizationPolicy` | 按操作 / 按调度器授权 |
+| `HttpApiMaxPageSize` | HTTP API 单页最大条数 |
+| `HttpApiIsJobTypeAllowed` | 限制 HTTP API 可操作的任务类型 |
+| `HttpApiAllowedOrigins` | 允许跨域访问的来源列表 |
+| `HttpApiIncludeStackTraceInProblemDetails` | 错误响应是否包含堆栈，仅建议开发环境使用 |
+| `EnableDashboard` / `DashboardPath` | 开启 Dashboard，默认路径 `/quartz` |
+| `DashboardAllowAnonymous` / `DashboardAuthorizationPolicy` | 匿名放行或指定入口授权策略 |
+| `DashboardRequireAuthorization` | 未指定策略时是否要求已认证用户；与上面两项都不设置时 Quartz 启动会拒绝 |
+| `DashboardReadOnly` | Dashboard 只读 |
+| `DashboardOperationAuthorizationPolicy` / `DashboardSchedulerAuthorizationPolicy` | 按操作 / 按调度器授权 |
+| `DashboardApplicationPath` / `DashboardApplicationName` | Dashboard 返回应用的路由或地址和标题名称 |
+| `DashboardIsJobTypeAllowed` | 限制 Dashboard 可操作的任务类型 |
+| `DashboardHistoryRetention` / `DashboardHistoryMaxEntriesPerScheduler` | 内存历史保留时长与条数 |
+| `DashboardClusterDetectionInterval` | 集群目标合并检测间隔，`null` 关闭 |
+| `HealthCheckPath` | 健康检查端点路径；为空则不自动映射 |
+
+不使用本适配包、自行映射时，也可以直接调用 Quartz 官方 API：
+
+```csharp
+builder.Services.AddQuartzSchedulerCenter(opt => opt.EnableHealthChecks = true);
+
+app.MapQuartzHttpApi("/quartz-api").RequireAuthorization();
+app.MapQuartzDashboard("/quartz").RequireAuthorization();
+app.MapHealthChecks("/health/quartz", new HealthCheckOptions
+{
+    Predicate = registration => registration.Tags.Contains("quartz")
+});
+```
+
+### OpenTelemetry 与日志
+
+Quartz 4 自带 OpenTelemetry spans 与 metrics，通过 `ActivitySource` / `Meter` 发布；在宿主中订阅即可：
+
+```csharp
+using Quartz.Diagnostics;
+
+builder.Services.AddOpenTelemetry()
+    .WithTracing(tracing => tracing.AddSource(QuartzInstrumentation.ActivitySourceName))
+    .WithMetrics(metrics => metrics.AddMeter(QuartzInstrumentation.MeterName));
+```
+
+导出器（如 OTLP）由应用的 OpenTelemetry 包配置。Quartz 的调度参数也可通过 `QuartzBuilder` 配置：
+
+```csharp
+builder.Services.AddQuartzSchedulerCenter(opt =>
+{
+    opt.EnableJobLogScope = true;                 // 任务日志附带 job/trigger/fireInstance 作用域
+    opt.TraceRootStoreOperations = false;         // 不记录空闲调度器的 JobStore 根 span
+    opt.RecordExceptionSpanEvents = false;        // 异常不额外写入 span event
+    opt.PropagateTraceContext = true;             // 将创建任务时的 Trace 上下文传入执行
+});
+```
+
+Quartz 4 通过标准 `ILogger` 输出带事件 ID 的日志，只需配置应用的日志提供程序；`EnableJobLogScope = true` 会进一步为每次任务执行附加日志作用域。
+
+### 分页查询与触发器状态
+
+`QueryJobsAsync`、`QueryTriggersAsync`、`QueryFireInstancesAsync` 直接返回 Quartz 的 `PagedResult<T>`，通过 `Skip`、`Take`、`IncludeTotalCount` 控制分页：
+
+```csharp
+var jobs = await center.QueryJobsAsync(new JobQuery
+{
+    Group = GroupMatcher<JobKey>.GroupStartsWith("report"),
+    Skip = 0,
+    Take = 20,
+    IncludeTotalCount = true
+});
+
+var triggers = await center.QueryTriggersAsync(new TriggerQuery
+{
+    State = TriggerState.Executing,
+    Take = 50
+});
+
+var running = await center.QueryFireInstancesAsync(new FireInstanceQuery
+{
+    Job = new JobKey("report-job", "report-group")
+});
+
+var state = await center.GetTriggerStateAsync("report-job", "report-group");
+if (state == TriggerState.Executing)
+{
+    // 作业正在当前节点或集群其他节点执行
+}
+```
+
+`PagedResult<T>` 包含 `Items`、`HasMore` 和可选的 `TotalCount`。`GetJobDetailsAsync` 返回的 `Status` 也可直接判断 `TriggerState.Executing`。
+
+### RFC 5545 重复规则与 Unix cron
+
+`QuartzTriggerEnum` 新增 `RECURRENCE`，使用 RFC 5545 RRULE；Cron 可通过 `CronFormat` 支持 Unix 五字段表达式，`TimeZoneId` 可用于 Cron 和 RRULE：
+
+```csharp
+[QuartzJob(
+    "every-other-monday",
+    Trigger = QuartzTriggerEnum.RECURRENCE,
+    RecurrenceRule = "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO",
+    TimeZoneId = "Asia/Shanghai")]
+public class EveryOtherMondayJob : BaseQuartzJob
+{
+    protected override Task DoWorkAsync() => Task.CompletedTask;
+}
+
+[QuartzJob(
+    "unix-cron-job",
+    Trigger = QuartzTriggerEnum.CRON,
+    Cron = "0 4 * * 1",
+    CronFormat = Quartz.CronFormat.Unix,
+    TimeZoneId = "UTC")]
+public class UnixCronJob : BaseQuartzJob
+{
+    protected override Task DoWorkAsync() => Task.CompletedTask;
+}
+```
+
+> Quartz 4 自带 `Quartz.QuartzJobAttribute`。如果同一个文件同时使用 `using Quartz;` 和 `using Lycoris.Quartz;`，请使用 `[Lycoris.Quartz.QuartzJob]` 或只引入所需命名空间，避免 `QuartzJob` 名称冲突；`CronFormat` 可写为 `Quartz.CronFormat.Unix`。
+
+RFC 5545 规则以 `StartAt` 为时间与间隔计算起点，`CronRunOnProceed` 对 Cron 和 RRULE 都生效（`true` = 错过立即补偿，`false` = 跳过）。Unix 五字段表达式在 Quartz 内部会转换为标准六字段形式，因此 `GetJobDetailsAsync` 读回的 `Cron` 可能是规范化后的表达式（例如 `0 4 * * 1` 读回为 `0 0 4 ? * MON`）。
+
+---
+
 ## 上下文扩展
 
 Quartz 的 `IJobExecutionContext` 通过扩展方法提供了便捷的数据存取：
@@ -471,12 +656,15 @@ builder.Services.AddQuartzSchedulerCenter(opt =>
 |------|------|--------|------|
 | `JobName` | string | 必填 | 任务名称 |
 | `JobGroup` | string | `"默认分组"` | 任务分组 |
-| `Trigger` | enum | `SIMPLE` | 触发器类型（`SIMPLE` / `CRON`） |
+| `Trigger` | enum | `SIMPLE` | 触发器类型（`SIMPLE` / `CRON` / `RECURRENCE`） |
 | `IntervalSecond` | int | `1` | 间隔秒数，SIMPLE 触发时有效 |
 | `RunTimes` | int | `0` | 执行次数，`0` = 无限循环 |
 | `Cron` | string | `""` | Cron 表达式，CRON 触发时有效 |
+| `CronFormat` | CronFormat | `Quartz` | Cron 格式，可设为 `Unix` 使用五字段表达式 |
+| `TimeZoneId` | string | null | Cron / RRULE 使用的时区 Id，如 `Asia/Shanghai`、`UTC` |
+| `RecurrenceRule` | string | `""` | RFC 5545 RRULE，RECURRENCE 触发时有效 |
 | `Standby` | bool | `false` | 待机任务，需手动触发 |
-| `CronRunOnProceed` | bool | `false` | 错过调度时是否补偿执行 |
+| `CronRunOnProceed` | bool | `false` | Cron / RRULE 错过调度时是否补偿执行 |
 
 ### QuartzSchedulerOption（Fluent API）
 
@@ -490,6 +678,9 @@ builder.Services.AddQuartzSchedulerCenter(opt =>
 | `Priority` | int | `5` | 触发器优先级 |
 | `Remark` | string | `""` | 任务备注 |
 | `Args` | string | null | 启动参数 |
+| `CronFormat` | CronFormat | `Quartz` | Cron 格式，可设为 `Unix` 使用五字段表达式 |
+| `TimeZoneId` | string | null | Cron / RRULE 使用的时区 Id |
+| `RecurrenceRule` | string | `""` | RFC 5545 RRULE，RECURRENCE 触发时有效 |
 
 ### QuartzBuilder（调度中心配置）
 
@@ -502,6 +693,12 @@ builder.Services.AddQuartzSchedulerCenter(opt =>
 | `TablePrefix` | string | `"QRTZ_"` | 数据表前缀，仅在 `JobStoreType` 不为空时生效 |
 | `DataSource` | string | null | 数据源名称，仅在 `JobStoreType` 不为空时生效 |
 | `Properties` | NameValueCollection | 空 | 自定义 Quartz 原生属性 |
+| `EnableHealthChecks` | bool | `false` | 注册 Quartz 健康检查 |
+| `HealthCheckConfiguration` | Action<QuartzHealthCheckOptions> | null | 配置健康检查标签、StaleFiringTolerance、RequiredJobs 等 |
+| `EnableJobLogScope` | bool | `false` | 为每次任务执行添加日志作用域 |
+| `TraceRootStoreOperations` | bool? | null | 是否记录调度器自身的 JobStore 根 span |
+| `RecordExceptionSpanEvents` | bool? | null | 是否将异常记录为 span event |
+| `PropagateTraceContext` | bool? | null | 是否把创建任务时的 Trace 上下文传递到执行 |
 
 ---
 
@@ -513,7 +710,11 @@ builder.Services.AddQuartzSchedulerCenter(opt =>
 - **待机任务**（`Standby = true`）不会随调度中心启动而执行，适用于通过 API 动态触发的场景。
 - **任务名 + 分组必须唯一**，同一组内不允许重名。
 - **`DisallowConcurrentExecution`** 对直接实现 `IJob` 的任务可通过 Fluent API 设置；`BaseQuartzJob` 已默认开启。
-- **`CronRunOnProceed`**：`true` = 错过调度后补偿执行；`false` = 跳过，等待下一次。
+- **`CronRunOnProceed`**：`true` = 错过调度后补偿执行；`false` = 跳过，等待下一次；对 Cron 和 RRULE 都生效。
+- **Web 运维界面**：`Lycoris.Quartz.AspNetCore` 的 HTTP API 与 Dashboard 默认关闭；开启后必须配置授权策略 / `RequireAuthorization`，或显式设置对应的 `AllowAnonymous` 配置，否则 Quartz 会拒绝启动。
+- **RRULE 与 Unix cron**：`RECURRENCE` 触发器使用 RFC 5545 RRULE；`CronFormat = CronFormat.Unix` 可解析五字段 Unix cron，`TimeZoneId` 控制时区，读回的 Cron 表达式可能被 Quartz 规范化。
+- **分页与运行状态**：使用 `QueryJobsAsync` / `QueryTriggersAsync` / `QueryFireInstancesAsync` 避免全量查询；`GetTriggerStateAsync` 或详情的 `Status` 返回 `TriggerState.Executing` 表示作业正在当前或集群其他节点运行。
+- **可观测性**：`EnableHealthChecks`、`EnableJobLogScope` 与 `TraceRootStoreOperations` / `RecordExceptionSpanEvents` / `PropagateTraceContext` 可按环境配置；OpenTelemetry 导出器由宿主应用配置。
 - **程序停止时调度任务不会自动迁移**：不使用数据库持久化时，所有调度状态仅存于内存。
 - **数据库持久化默认关闭**：只有显式设置 `opt.JobStoreType` 后，`TablePrefix` 和 `DataSource` 等相关配置才会写入 Quartz，否则使用内存 RAM JobStore。
 - **API 兼容**：`RemoveobAsync`（拼写错误）已标记 `[Obsolete]`，请使用 `RemoveJobAsync`。`QuartzExtention` 已重命名为 `QuartzExtension`。
@@ -640,6 +841,8 @@ public record SendRequest(string To, string Subject, string Body);
 | [Microsoft.Extensions.Hosting.Abstractions](https://www.nuget.org/packages/Microsoft.Extensions.Hosting.Abstractions) | [MIT](https://opensource.org/licenses/MIT) |
 | [Microsoft.Extensions.Options](https://www.nuget.org/packages/Microsoft.Extensions.Options) | [MIT](https://opensource.org/licenses/MIT) |
 | [Newtonsoft.Json](https://www.nuget.org/packages/Newtonsoft.Json) | [MIT](https://opensource.org/licenses/MIT) |
+| [Quartz.AspNetCore](https://www.nuget.org/packages/Quartz.AspNetCore)（可选包 `Lycoris.Quartz.AspNetCore`） | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) |
+| [Quartz.Dashboard](https://www.nuget.org/packages/Quartz.Dashboard)（可选包 `Lycoris.Quartz.AspNetCore`） | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) |
 
 ---
 
