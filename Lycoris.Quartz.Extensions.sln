@@ -1,4 +1,4 @@
-﻿
+
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.6.33829.357
@@ -7,9 +7,13 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{A5331AFB-88E
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "samples", "samples", "{6E1748EA-7C5D-477A-90B0-A9C87E55F1A9}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05-4346-4AA6-1389-037BE0695223}"
+EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Lycoris.Quartz", "src\Lycoris.Quartz.csproj", "{86A80C6F-41F3-4BF3-816C-C5341754FE97}"
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "QuartzSample", "samples\QuartzSample\QuartzSample.csproj", "{834F2C98-53F3-4D6F-8B07-77CB141E3CA8}"
+EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Lycoris.Quartz.Tests", "tests\Lycoris.Quartz.Tests\Lycoris.Quartz.Tests.csproj", "{F737939E-2556-4885-9001-AB336EE3421D}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -25,6 +29,10 @@ Global
 		{834F2C98-53F3-4D6F-8B07-77CB141E3CA8}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{834F2C98-53F3-4D6F-8B07-77CB141E3CA8}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{834F2C98-53F3-4D6F-8B07-77CB141E3CA8}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F737939E-2556-4885-9001-AB336EE3421D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F737939E-2556-4885-9001-AB336EE3421D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F737939E-2556-4885-9001-AB336EE3421D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F737939E-2556-4885-9001-AB336EE3421D}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -32,6 +40,7 @@ Global
 	GlobalSection(NestedProjects) = preSolution
 		{86A80C6F-41F3-4BF3-816C-C5341754FE97} = {A5331AFB-88E0-4CCF-BE83-1870281B6953}
 		{834F2C98-53F3-4D6F-8B07-77CB141E3CA8} = {6E1748EA-7C5D-477A-90B0-A9C87E55F1A9}
+		{F737939E-2556-4885-9001-AB336EE3421D} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {EE1D013E-DE3F-434A-955E-CEFBC3930786}

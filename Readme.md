@@ -3,9 +3,21 @@
 [![NuGet](https://img.shields.io/nuget/v/Lycoris.Quartz)](https://www.nuget.org/packages/Lycoris.Quartz)
 [![NuGet Downloads](https://img.shields.io/nuget/dt/Lycoris.Quartz)](https://www.nuget.org/packages/Lycoris.Quartz)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![.NET](https://img.shields.io/badge/.NET-netstandard2.0-blue.svg)](https://dotnet.microsoft.com/)
+[![.NET](https://img.shields.io/badge/.NET-net10.0-blue.svg)](https://dotnet.microsoft.com/)
 
-基于 [Quartz.NET](https://github.com/quartznet/quartznet) 的简易封装库，支持 Scoped 生命周期直接通过构造函数注入服务，大幅降低使用成本。
+基于 [Quartz.NET 4.10.1](https://github.com/quartznet/quartznet) 的简易封装库，支持 Scoped 生命周期直接通过构造函数注入服务，大幅降低使用成本。本版本要求 **.NET 10** 或更高版本。
+
+## 从 8.x 升级到 9.x
+
+`Lycoris.Quartz` 9.0.0 将 Quartz.NET 从 3.x 升级到了 4.10.1，因此包含以下必要变更：
+
+- **目标框架**：由 `netstandard2.0` 调整为 `net10.0`，不再支持 .NET Framework 或 .NET 6 等项目。
+- **自定义任务**：直接实现 `IJob` 的任务必须使用 Quartz 4 的签名 `public ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default)`；继承 `BaseQuartzJob` 的任务仍重写 `Task DoWorkAsync()` 即可。
+- **监听器**：所有监听器回调由 `Task` 改为 `ValueTask`，`ISchedulerListener` 的回调新增 `IScheduler scheduler` 首个参数。监听器基类已同步适配；默认名称改为类名，避免 Quartz 4 中同名监听器互相覆盖。
+- **任务工厂**：改用 Quartz 4 内置的依赖注入任务工厂，`AddQuartzSchedulerCenter` 不再注册自定义 `IJobFactory`。任务类仍注册为 Scoped，Quartz 会在独立作用域中创建并执行任务。
+- **`BaseQuartzJob` 并发策略**：Quartz 4 的编译期检查要求同时使用 `[PersistJobDataAfterExecution]` 和 `[DisallowConcurrentExecution]`，因此基类现在默认禁止同一任务并发执行。
+- **JobDataMap**：Quartz 4 不再允许 `map.Get/Put`，扩展方法内部已改用索引器和 `TryGetValue`。通过 `AddJobDataMap<T>` 写入的自定义对象会保存为 JSON 字符串，读取时由 `GetJobDataMap<T>` 反序列化；错误信息改为保存可持久化的字符串。
+- **数据库持久化**：Quartz 3.x 的表结构不能直接被 Quartz 4 使用。升级前必须执行官方迁移脚本（3.x → 4.0，以及 4.2 / 4.3 / 4.6 / 4.7 / 4.9 的增量脚本），并检查 Cron 表达式和旧数据序列化方式，详见 [Quartz.NET 4 升级文档](https://www.quartz-scheduler.net/docs/4.x/upgrade/) 与 [数据库升级脚本](https://github.com/quartznet/quartznet/tree/main/database/migrations)。
 
 ---
 
@@ -102,15 +114,15 @@ public class ReportJob : BaseQuartzJob
 ```csharp
 public class SimpleJob : IJob
 {
-    public Task Execute(IJobExecutionContext context)
+    public ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default)
     {
         Console.WriteLine("执行了一次");
-        return Task.CompletedTask;
+        return default;
     }
 }
 ```
 
-此方式不包含基类提供的 `JobTraceId`、`JobName` 等属性和上下文扩展方法。
+此方式不包含基类提供的 `JobTraceId`、`JobName` 等属性，但仍可使用 `QuartzExtension` 提供的上下文扩展方法。
 
 ---
 
@@ -226,6 +238,8 @@ builder.Services.AddQuartzSchedulerCenter(opt =>
 });
 ```
 
+`opt.Properties` 仍然接受 Quartz 原生的 `quartz.*` 配置键；Quartz 4 会在启动时校验这些键，拼写错误或已移除的键会直接报错。确需使用自定义键时，请同时设置 `opt.Properties["quartz.checkConfiguration"] = "false"`。
+
 ---
 
 ## 调度中心 API
@@ -311,7 +325,7 @@ public class TimingJobListener : JobListener
 {
     public override string Name => "TimingListener";
 
-    public override async Task JobWasExecuted(
+    public override ValueTask JobWasExecuted(
         IJobExecutionContext context,
         JobExecutionException jobException,
         CancellationToken ct = default)
@@ -323,6 +337,8 @@ public class TimingJobListener : JobListener
             Console.WriteLine($"[ERROR] {jobName} 执行失败，耗时 {elapsed}ms");
         else
             Console.WriteLine($"[OK] {jobName} 执行完成，耗时 {elapsed}ms");
+
+        return default;
     }
 }
 
@@ -336,11 +352,15 @@ builder.Services.AddQuartzSchedulerCenter(opt =>
 
 也可以直接实现 `ISchedulerListener` / `IJobListener` / `ITriggerListener` 原生接口，无需继承基类。
 
+> Quartz 4 中监听器通过 `AddQuartzSchedulerCenter` 的配置回调注册到 DI 容器，不要再用 `quartz.jobListener.*`、`quartz.triggerListener.*` 这类配置键。
+
 ---
 
 ## 数据库持久化
 
 > 默认使用内存 RAM JobStore，无需额外配置。仅在需要持久化调度状态（任务跨重启保留、集群部署等）时才启用数据库 JobStore。
+>
+> **从 8.x 升级注意**：Quartz 4 不接受 3.x 的旧表结构，已有数据库必须先按 [官方迁移文档](https://www.quartz-scheduler.net/docs/4.x/upgrade/database/) 执行升级脚本。Quartz 3.x 使用 Newtonsoft.Json 写入自定义 JobDataMap 类型时，还需按 [序列化升级说明](https://www.quartz-scheduler.net/docs/4.x/upgrade/serialization/) 处理旧数据；使用本扩展的 `AddJobDataMap` / `GetJobDataMap<T>` 时，自定义对象和异常信息已自动保存为字符串。
 
 ### SQL Server
 
@@ -488,15 +508,17 @@ builder.Services.AddQuartzSchedulerCenter(opt =>
 ## 注意事项
 
 - **`BaseQuartzJob` 默认带有 `[PersistJobDataAfterExecution]`**，每次执行后 JobDataMap 会持久化传给下一次，无需手动设置。
+- **`BaseQuartzJob` 默认带有 `[DisallowConcurrentExecution]`**，同一个任务上一次执行完成后才会执行下一次；直接实现 `IJob` 时可通过 `QuartzSchedulerOption.DisallowConcurrentExecution` 控制。
 - **单次任务**（`AddOnceJobAsync`）执行后自动从调度器删除，适合发邮件、推送通知等一次性操作。
 - **待机任务**（`Standby = true`）不会随调度中心启动而执行，适用于通过 API 动态触发的场景。
 - **任务名 + 分组必须唯一**，同一组内不允许重名。
-- **`DisallowConcurrentExecution`** 可通过特性或 Fluent API 设置，效果相同。
+- **`DisallowConcurrentExecution`** 对直接实现 `IJob` 的任务可通过 Fluent API 设置；`BaseQuartzJob` 已默认开启。
 - **`CronRunOnProceed`**：`true` = 错过调度后补偿执行；`false` = 跳过，等待下一次。
 - **程序停止时调度任务不会自动迁移**：不使用数据库持久化时，所有调度状态仅存于内存。
 - **数据库持久化默认关闭**：只有显式设置 `opt.JobStoreType` 后，`TablePrefix` 和 `DataSource` 等相关配置才会写入 Quartz，否则使用内存 RAM JobStore。
 - **API 兼容**：`RemoveobAsync`（拼写错误）已标记 `[Obsolete]`，请使用 `RemoveJobAsync`。`QuartzExtention` 已重命名为 `QuartzExtension`。
-- **目标框架** `netstandard2.0`，兼容 .NET Framework 4.6.1+ 和 .NET Core 2.0+。
+- **目标框架** `net10.0`，依赖 Quartz.NET 4.10.1，仅支持 .NET 10 及以上版本。
+- **复杂 JobDataMap 值**：推荐通过 `AddJobDataMap` / `GetJobDataMap<T>` 读写自定义对象，扩展会自动处理为可持久化的 JSON 字符串。直接写入原始 Quartz `JobDataMap` 的自定义类型，需要按 Quartz 4 序列化器要求注册类型。
 
 ---
 

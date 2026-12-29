@@ -1,6 +1,7 @@
-﻿using Lycoris.Quartz.Constant;
+using Lycoris.Quartz.Constant;
 using Quartz;
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Lycoris.Quartz
@@ -10,6 +11,7 @@ namespace Lycoris.Quartz
     /// [DisallowConcurrentExecution] 只有上一个任务完成才会执行下一次任务
     /// </summary>
     [PersistJobDataAfterExecution]
+    [DisallowConcurrentExecution]
     public abstract class BaseQuartzJob : IJob
     {
         /// <summary>
@@ -36,8 +38,9 @@ namespace Lycoris.Quartz
         /// 执行任务
         /// </summary>
         /// <param name="JobContext"></param>
+        /// <param name="cancellationToken"></param>
         /// <returns></returns>
-        public async Task Execute(IJobExecutionContext JobContext)
+        public async ValueTask Execute(IJobExecutionContext JobContext, CancellationToken cancellationToken = default)
         {
             this.Context = JobContext;
 
@@ -67,6 +70,10 @@ namespace Lycoris.Quartz
             {
                 await DoWorkAsync();
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 this.Context.AddJobException(ex);
@@ -77,7 +84,9 @@ namespace Lycoris.Quartz
             finally
             {
                 //记录执行次数
-                var runCount = this.Context.JobDetail.JobDataMap.GetLong(QuartzConstant.JOB_RUN_COUNT);
+                if (!this.Context.JobDetail.JobDataMap.TryGetLong(QuartzConstant.JOB_RUN_COUNT, out var runCount))
+                    runCount = 0;
+
                 this.Context.JobDetail.JobDataMap[QuartzConstant.JOB_RUN_COUNT] = ++runCount;
             }
         }

@@ -1,6 +1,7 @@
-﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
 using Quartz;
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Lycoris.Quartz.Services
@@ -25,20 +26,21 @@ namespace Lycoris.Quartz.Services
         /// 
         /// </summary>
         /// <param name="context"></param>
+        /// <param name="cancellationToken"></param>
         /// <returns></returns>
-        public async Task Execute(IJobExecutionContext context)
+        public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken = default)
         {
             try
             {
                 using (var scope = _serviceProvider.CreateScope())
                 {
-                    var jobType = context.JobDetail.JobType;
+                    var jobType = context.JobDetail.JobType.Type;
                     var jobService = scope.ServiceProvider.GetRequiredService(jobType);
                     if (jobService == null)
                         return;
 
                     if (jobService is IJob job)
-                        await job.Execute(context);
+                        await job.Execute(context, cancellationToken);
                 }
             }
             catch (Exception ex)

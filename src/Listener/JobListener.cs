@@ -1,4 +1,4 @@
-﻿using Lycoris.Quartz.Constant;
+using Lycoris.Quartz.Constant;
 using Quartz;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,7 +13,7 @@ namespace Lycoris.Quartz.Listener
         /// <summary>
         /// 
         /// </summary>
-        public virtual string Name => "JobListener";
+        public virtual string Name => GetType().Name;
 
         /// <summary>
         /// 调度器将要执行任务，但被触发器拒绝时，调用该方法
@@ -21,7 +21,7 @@ namespace Lycoris.Quartz.Listener
         /// <param name="jobContext"></param>
         /// <param name="cancellationToken"></param>
         /// <returns></returns>
-        public virtual Task JobExecutionVetoed(IJobExecutionContext jobContext, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public virtual ValueTask JobExecutionVetoed(IJobExecutionContext jobContext, CancellationToken cancellationToken = default) => default;
 
         /// <summary>
         /// 调度任务将要被执行时，调用该方法
@@ -29,7 +29,7 @@ namespace Lycoris.Quartz.Listener
         /// <param name="jobContext"></param>
         /// <param name="cancellationToken"></param>
         /// <returns></returns>
-        public virtual Task JobToBeExecuted(IJobExecutionContext jobContext, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public virtual ValueTask JobToBeExecuted(IJobExecutionContext jobContext, CancellationToken cancellationToken = default) => default;
 
         /// <summary>
         /// 任务执行完毕后，调用该方法
@@ -38,7 +38,7 @@ namespace Lycoris.Quartz.Listener
         /// <param name="jobException"></param>
         /// <param name="cancellationToken"></param>
         /// <returns></returns>
-        public virtual async Task JobWasExecuted(IJobExecutionContext jobContext, JobExecutionException jobException, CancellationToken cancellationToken = default)
+        public virtual async ValueTask JobWasExecuted(IJobExecutionContext jobContext, JobExecutionException jobException, CancellationToken cancellationToken = default)
         {
             var jsonMap = jobContext.GetJobDataMap(QuartzConstant.JSON_MAP);
 

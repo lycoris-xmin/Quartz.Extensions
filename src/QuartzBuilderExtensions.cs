@@ -1,12 +1,9 @@
-﻿using Lycoris.Quartz.Constant;
+using Lycoris.Quartz.Constant;
 using Lycoris.Quartz.Listener;
 using Lycoris.Quartz.Options;
 using Lycoris.Quartz.Services;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Quartz;
-using Quartz.Impl;
-using Quartz.Spi;
 using System;
 using System.Collections.Specialized;
 
@@ -24,8 +21,6 @@ namespace Lycoris.Quartz
         /// <returns></returns>
         internal static IServiceCollection AddBaseQuartzSchedulerCenter(this IServiceCollection services)
         {
-            services.AddSingleton<IJobFactory, JobFactory>();
-            services.AddSingleton<QuartzJobRunner>();
             services.AddSingleton<IQuartzSchedulerCenter, QuartzSchedulerCenter>();
             return services;
         }
@@ -36,10 +31,7 @@ namespace Lycoris.Quartz
         /// <param name="services"></param>
         /// <returns></returns>
         public static IServiceCollection AddQuartzSchedulerCenter(this IServiceCollection services)
-        {
-            services.TryAddSingleton<IJobListener, JobListener>();
-            return services.AddSingleton<ISchedulerFactory, StdSchedulerFactory>().AddBaseQuartzSchedulerCenter();
-        }
+            => AddQuartzSchedulerCenter(services, _ => { });
 
         /// <summary>
         /// 添加Quartz调度任务服务
@@ -49,48 +41,54 @@ namespace Lycoris.Quartz
         /// <returns></returns>
         public static IServiceCollection AddQuartzSchedulerCenter(this IServiceCollection services, Action<QuartzBuilder> configure)
         {
-            var buidler = new QuartzBuilder(services);
+            if (services == null)
+                throw new ArgumentNullException(nameof(services));
 
-            configure.Invoke(buidler);
+            if (configure == null)
+                throw new ArgumentNullException(nameof(configure));
 
-            // 注册ISchedulerFactory的实例
-            services.AddSingleton<ISchedulerFactory, StdSchedulerFactory>(x =>
+            var builder = new QuartzBuilder(services);
+            configure.Invoke(builder);
+
+            var options = new NameValueCollection
             {
-                var options = new NameValueCollection
-                {
-                    { "quartz.threadPool.ThreadCount", buidler.ThreadCount.ToString() },
-                    { "quartz.scheduler.instanceName", buidler.InstanceName }
-                };
+                { "quartz.threadPool.ThreadCount", builder.ThreadCount.ToString() },
+                { "quartz.scheduler.instanceName", builder.InstanceName }
+            };
 
-                if (!string.IsNullOrEmpty(buidler.JobStoreType))
-                {
-                    options["quartz.jobStore.type"] = buidler.JobStoreType;
+            if (!string.IsNullOrEmpty(builder.JobStoreType))
+            {
+                options["quartz.jobStore.type"] = builder.JobStoreType;
 
-                    if (!string.IsNullOrEmpty(buidler.TablePrefix))
-                        options["quartz.jobStore.tablePrefix"] = buidler.TablePrefix;
+                if (!string.IsNullOrEmpty(builder.TablePrefix))
+                    options["quartz.jobStore.tablePrefix"] = builder.TablePrefix;
 
-                    if (!string.IsNullOrEmpty(buidler.DataSource))
-                        options["quartz.jobStore.dataSource"] = buidler.DataSource;
-                }
+                if (!string.IsNullOrEmpty(builder.DataSource))
+                    options["quartz.jobStore.dataSource"] = builder.DataSource;
+            }
 
-                foreach (string key in buidler.Properties.Keys)
-                    options[key] = buidler.Properties[key];
+            foreach (string key in builder.Properties.Keys)
+                options[key] = builder.Properties[key];
 
-                return new StdSchedulerFactory(options);
-            }).AddBaseQuartzSchedulerCenter();
+            // Quartz 4 由 DI 容器创建调度器、线程池、作业工厂与监听器。
+            // 任务类在 AddQuartzSchedulerJob 中注册为 Scoped，Quartz 会为每次执行创建独立作用域。
+            services.AddQuartz(options, quartz =>
+            {
+                quartz.AddJobListener<JobListener>(Array.Empty<IMatcher<JobKey>>());
 
-            services.TryAddSingleton<IJobListener, JobListener>();
+                foreach (var configureListener in builder.SchedulerListenerConfigurations)
+                    configureListener(quartz);
 
-            foreach (var type in buidler.SchedulerListenerTypes)
-                services.AddSingleton(typeof(ISchedulerListener), type);
+                foreach (var configureListener in builder.JobListenerConfigurations)
+                    configureListener(quartz);
 
-            foreach (var type in buidler.JobListenerTypes)
-                services.AddSingleton(typeof(IJobListener), type);
+                foreach (var configureListener in builder.TriggerListenerConfigurations)
+                    configureListener(quartz);
+            });
 
-            foreach (var type in buidler.TriggerListenerTypes)
-                services.AddSingleton(typeof(ITriggerListener), type);
+            services.AddBaseQuartzSchedulerCenter();
 
-            if (buidler.EnableRunStandbyJobOnApplicationStart)
+            if (builder.EnableRunStandbyJobOnApplicationStart)
                 services.AddHostedService<DefaultQuartzJobHostedService>();
 
             return services;

@@ -1,10 +1,8 @@
-﻿using Lycoris.Quartz.Constant;
+using Lycoris.Quartz.Constant;
 using Lycoris.Quartz.Exceptions;
 using Lycoris.Quartz.Options;
 using Microsoft.Extensions.DependencyInjection;
 using Quartz;
-using Quartz.Impl.Matchers;
-using Quartz.Spi;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -24,10 +22,6 @@ namespace Lycoris.Quartz.Services
         /// 调度器
         /// </summary>
         private readonly IScheduler scheduler;
-        /// <summary>
-        /// 任务工厂
-        /// </summary>
-        private readonly IJobFactory jobFactory;
 
         /// <summary>
         /// ctor
@@ -37,13 +31,7 @@ namespace Lycoris.Quartz.Services
         public QuartzSchedulerCenter(IServiceProvider serviceProvider)
         {
             _serviceProvider = serviceProvider;
-
-            var schedulerFactory = serviceProvider.GetRequiredService<ISchedulerFactory>()
-                ?? throw new ArgumentNullException(nameof(ISchedulerFactory), "unable to resolve 'ISchedulerFactory' service from constructor");
-
-            scheduler = schedulerFactory.GetScheduler().GetAwaiter().GetResult();
-
-            jobFactory = serviceProvider.GetRequiredService<IJobFactory>();
+            scheduler = serviceProvider.GetRequiredService<IScheduler>();
         }
 
         /// <summary>
@@ -52,29 +40,10 @@ namespace Lycoris.Quartz.Services
         /// <returns></returns>
         public async Task<bool> StartScheduleAsync()
         {
-            if (scheduler.InStandbyMode)
-            {
-                if (jobFactory == null)
-                    throw new ArgumentNullException(nameof(IJobFactory), "unable to resolve 'IJobFactory' service from constructor");
-
-                scheduler.JobFactory = jobFactory;
-
-                var schedulerListeners = _serviceProvider.GetServices<ISchedulerListener>();
-                foreach (var listener in schedulerListeners)
-                    scheduler.ListenerManager.AddSchedulerListener(listener);
-
-                var jobListeners = _serviceProvider.GetServices<IJobListener>();
-                foreach (var listener in jobListeners)
-                    scheduler.ListenerManager.AddJobListener(listener);
-
-                var triggerListeners = _serviceProvider.GetServices<ITriggerListener>();
-                foreach (var listener in triggerListeners)
-                    scheduler.ListenerManager.AddTriggerListener(listener);
-
+            if (scheduler.Status is SchedulerStatus.Created or SchedulerStatus.Standby)
                 await scheduler.Start();
-            }
 
-            return scheduler.InStandbyMode;
+            return IsInStandbyMode(scheduler.Status);
         }
 
         /// <summary>
@@ -83,13 +52,13 @@ namespace Lycoris.Quartz.Services
         public async Task<bool> StopScheduleAsync()
         {
             // 判断调度是否已经关闭
-            if (!scheduler.InStandbyMode)
+            if (scheduler.Status == SchedulerStatus.Running)
             {
                 //TODO  注意：Shutdown后Start会报错,所以这里使用暂停。
                 await scheduler.Standby();
             }
 
-            return !scheduler.InStandbyMode;
+            return !IsInStandbyMode(scheduler.Status);
         }
 
         /// <summary>
@@ -135,27 +104,34 @@ namespace Lycoris.Quartz.Services
         /// <exception cref="Exception"></exception>
         public async Task AddJobAsync(QuartzSchedulerOption sche)
         {
+            if (sche == null)
+                throw new ArgumentNullException(nameof(sche));
+
+            if (sche.JobType == null)
+                throw new ArgumentException("JobType is required", nameof(sche));
+
             if (!IsInterfaceFrom<IJob>(sche.JobType))
                 throw new Exception($"{sche.JobType.FullName} must implement 'IJob' or inherit the base class 'BaseQuartzJob'");
 
             if (string.IsNullOrEmpty(sche.JobGroup))
                 sche.JobGroup = QuartzConstant.JOB_DEFAULT_GROUP;
 
-            if (sche.Trigger == QuartzTriggerEnum.SIMPLE && sche.IntervalSecond <= 0 || sche.Trigger == QuartzTriggerEnum.CRON && string.IsNullOrEmpty(sche.Cron))
+            if ((sche.Trigger == QuartzTriggerEnum.SIMPLE && sche.IntervalSecond <= 0)
+                || (sche.Trigger == QuartzTriggerEnum.CRON && string.IsNullOrEmpty(sche.Cron)))
                 throw new QuartzOptionException(sche.JobType, sche.Trigger);
 
             // 检查任务是否已存在
             var jobKey = new JobKey(sche.JobName, sche.JobGroup);
 
-            if (await scheduler.CheckExists(jobKey))
+            if (await scheduler.Exists(jobKey))
                 throw new Exception($"job name {sche.JobName} already exists");
 
-            var jobBuilder = JobBuilder.Create(sche.JobType);
+            JobBuilder<IJob> jobBuilder = JobBuilder.Create().OfType(sche.JobType);
 
             // 定义这个工作,并将其绑定到我们的IJob实现类
             jobBuilder = jobBuilder.UsingJobData(QuartzConstant.JOB_NAME, sche.JobName)
                                    .UsingJobDataIf(!string.IsNullOrEmpty(sche.JsonMap), QuartzConstant.JSON_MAP, sche.JsonMap)
-                                   .UsingJobData(QuartzConstant.JOB_ARGS, sche.Args)
+                                   .UsingJobDataIf(sche.Args != null, QuartzConstant.JOB_ARGS, sche.Args)
                                    .UsingJobData(QuartzConstant.JOB_OPTIONS, Newtonsoft.Json.JsonConvert.SerializeObject(sche))
                                    .UsingJobData(QuartzConstant.JOB_RUN_COUNT, 0L)
                                    .WithDescription(sche.Remark)
@@ -182,11 +158,12 @@ namespace Lycoris.Quartz.Services
         public async Task AddOnceJobAsync<T>() where T : IJob
         {
             var options = _serviceProvider.GetServices<QuartzSchedulerOption>();
-            var option = options.Where(x => x.JobType == typeof(T)).SingleOrDefault();
+            var option = options.Where(x => x.JobType == typeof(T)).SingleOrDefault()
+                ?? throw new InvalidOperationException($"job {typeof(T).Name} has not been registered");
 
             // 检查任务是否已存在
             var job = new JobKey(option.JobName, option.JobGroup);
-            if (await scheduler.CheckExists(job))
+            if (await scheduler.Exists(job))
             {
                 await scheduler.TriggerJob(job);
                 return;
@@ -265,12 +242,13 @@ namespace Lycoris.Quartz.Services
         {
             var options = _serviceProvider.GetServices<QuartzSchedulerOption>();
 
-            var option = options.Where(x => x.JobType == typeof(T)).SingleOrDefault();
+            var option = options.Where(x => x.JobType == typeof(T)).SingleOrDefault()
+                ?? throw new InvalidOperationException($"job {typeof(T).Name} has not been registered");
 
             // 检查任务是否已存在
             var job = new JobKey(option.JobName, jobGroup);
 
-            if (await scheduler.CheckExists(job))
+            if (await scheduler.Exists(job))
             {
                 if (option.Args == null)
                 {
@@ -316,7 +294,7 @@ namespace Lycoris.Quartz.Services
 
             //检查任务是否存在
             var job = new JobKey(jobKey, jobGroup);
-            if (!await scheduler.CheckExists(job))
+            if (!await scheduler.Exists(job))
                 throw new Exception($"this job {jobKey} does not exist");
 
             var jobDetail = await scheduler.GetJobDetail(job);
@@ -327,8 +305,8 @@ namespace Lycoris.Quartz.Services
                     throw new Exception($"this job {jobKey} has expired");
             }
 
-            var state = await scheduler.GetTriggerState(new TriggerKey(jobKey));
-            if (state == TriggerState.Normal)
+            var state = await scheduler.GetTriggerState(new TriggerKey(jobKey, jobGroup));
+            if (state is TriggerState.Normal or TriggerState.Executing or TriggerState.Blocked)
                 return;
 
             //任务已经存在则暂停任务
@@ -348,10 +326,10 @@ namespace Lycoris.Quartz.Services
 
             //检查任务是否存在
             var job = new JobKey(jobKey, jobGroup);
-            if (!await scheduler.CheckExists(job))
+            if (!await scheduler.Exists(job))
                 return;
 
-            var state = await scheduler.GetTriggerState(new TriggerKey(jobKey));
+            var state = await scheduler.GetTriggerState(new TriggerKey(jobKey, jobGroup));
             if (state == TriggerState.Paused)
                 return;
 
@@ -383,12 +361,8 @@ namespace Lycoris.Quartz.Services
 
             //检查任务是否存在
             var job = new JobKey(jobKey, jobGroup);
-            if (!await scheduler.CheckExists(job))
+            if (!await scheduler.Exists(job))
                 return;
-
-            var state = await scheduler.GetTriggerState(new TriggerKey(jobKey));
-            if (state == TriggerState.Normal)
-                await scheduler.PauseJob(job);
 
             await scheduler.DeleteJob(job);
         }
@@ -406,7 +380,7 @@ namespace Lycoris.Quartz.Services
 
             //检查任务是否存在
             var job = new JobKey(jobKey, jobGroup);
-            if (!await scheduler.CheckExists(job))
+            if (!await scheduler.Exists(job))
                 throw new Exception($"this job {jobKey} does not exist");
 
             await scheduler.TriggerJob(job);
@@ -484,35 +458,53 @@ namespace Lycoris.Quartz.Services
         /// <exception cref="Exception"></exception>
         public async Task<JobDetailModel> GetJobDetailsAsync(JobKey jobKey)
         {
-            if (!await scheduler.CheckExists(jobKey))
+            if (!await scheduler.Exists(jobKey))
                 return null;
 
             var data = new JobDetailModel();
 
             var jobDetail = await scheduler.GetJobDetail(jobKey);
-            var triggers = (await scheduler.GetTriggersOfJob(jobKey)).First();
+            if (jobDetail == null)
+                return null;
+
+            var trigger = (await scheduler.GetTriggersOfJob(jobKey)).FirstOrDefault();
 
             data.JobKey = jobDetail.Key.ToString();
             data.JobName = jobDetail.JobDataMap.GetString(QuartzConstant.JOB_NAME);
             data.JobGroup = jobKey.Group;
             data.JobDescription = jobDetail.Description;
-            data.TriggerType = triggers is ISimpleTrigger ? QuartzTriggerEnum.SIMPLE : QuartzTriggerEnum.CRON;
-            data.Status = await scheduler.GetTriggerState(triggers.Key);
-            data.Cron = (triggers as ICronTrigger)?.CronExpressionString;
-            data.IntervalSeconds = (int)Math.Ceiling((triggers as ISimpleTrigger)?.RepeatInterval.TotalSeconds ?? 0);
-            data.RunTimes = (triggers as ISimpleTrigger)?.RepeatCount ?? 0;
-            data.BeginTime = triggers.StartTimeUtc.LocalDateTime;
-            data.PreviousFireTime = triggers.GetPreviousFireTimeUtc()?.LocalDateTime;
-            data.NextFireTime = triggers.GetNextFireTimeUtc()?.LocalDateTime;
 
-            var endTime = jobDetail.JobDataMap.Get(QuartzConstant.END_TIME);
-            if (endTime != null && endTime is string value && !string.IsNullOrEmpty(value))
-                data.EndTime = DateTime.Parse(value);
+            if (trigger != null)
+            {
+                data.TriggerType = trigger is ISimpleTrigger ? QuartzTriggerEnum.SIMPLE : QuartzTriggerEnum.CRON;
+                data.Status = await scheduler.GetTriggerState(trigger.Key);
+                data.Cron = (trigger as ICronTrigger)?.CronExpressionString;
+                data.IntervalSeconds = (int)Math.Ceiling((trigger as ISimpleTrigger)?.RepeatInterval.TotalSeconds ?? 0);
+                data.RunTimes = (trigger as ISimpleTrigger)?.RepeatCount ?? 0;
+                data.BeginTime = trigger.StartTimeUtc.LocalDateTime;
+                data.PreviousFireTime = trigger.PreviousFireTimeUtc?.LocalDateTime;
+                data.NextFireTime = trigger.NextFireTimeUtc?.LocalDateTime;
+            }
+            else
+            {
+                data.Status = TriggerState.None;
+            }
 
-            data.RunCount = jobDetail.JobDataMap.GetLong(QuartzConstant.JOB_RUN_COUNT);
+            if (jobDetail.JobDataMap.TryGetValue(QuartzConstant.END_TIME, out var endTime)
+                && endTime is string value
+                && DateTime.TryParse(value, out var parsedEndTime))
+                data.EndTime = parsedEndTime;
+
+            if (!jobDetail.JobDataMap.TryGetLong(QuartzConstant.JOB_RUN_COUNT, out var runCount))
+                runCount = 0;
+
+            data.RunCount = runCount;
 
             return data;
         }
+
+        private static bool IsInStandbyMode(SchedulerStatus status)
+            => status is SchedulerStatus.Created or SchedulerStatus.Standby or SchedulerStatus.ShuttingDown;
 
         /// <summary>
         /// 判断一个类是否实现了某个接口（支持泛型接口）

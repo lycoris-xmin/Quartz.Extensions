@@ -17,9 +17,9 @@ namespace Lycoris.Quartz.Services
                 trigger = trigger.EndAt(sche.EndTime);
 
             if (sche.CronRunOnProceed)
-                trigger.WithCronSchedule(sche.Cron, b => b.WithMisfireHandlingInstructionFireAndProceed());
+                trigger.WithCronSchedule(sche.Cron, b => b.WithMisfireInstruction(CronTriggerMisfireInstruction.FireAndProceed));
             else
-                trigger.WithCronSchedule(sche.Cron, b => b.WithMisfireHandlingInstructionDoNothing());
+                trigger.WithCronSchedule(sche.Cron, b => b.WithMisfireInstruction(CronTriggerMisfireInstruction.DoNothing));
 
             return trigger.ForJob(sche.JobName, sche.JobGroup).Build();
         }
@@ -38,15 +38,15 @@ namespace Lycoris.Quartz.Services
             {
                 if (sche.RunTimes > 0)
                 {
-                    x.WithIntervalInSeconds(sche.IntervalSecond)
+                    x.WithInterval(TimeSpan.FromSeconds(sche.IntervalSecond))
                      .WithRepeatCount(sche.RunTimes)
-                     .WithMisfireHandlingInstructionFireNow();
+                     .WithMisfireInstruction(SimpleTriggerMisfireInstruction.FireNow);
                 }
                 else
                 {
-                    x.WithIntervalInSeconds(sche.IntervalSecond)
+                    x.WithInterval(TimeSpan.FromSeconds(sche.IntervalSecond))
                      .RepeatForever()
-                     .WithMisfireHandlingInstructionFireNow();
+                     .WithMisfireInstruction(SimpleTriggerMisfireInstruction.FireNow);
                 }
             });
 

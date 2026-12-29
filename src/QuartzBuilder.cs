@@ -1,4 +1,4 @@
-﻿using Lycoris.Quartz.Listener;
+using Lycoris.Quartz.Listener;
 using Microsoft.Extensions.DependencyInjection;
 using Quartz;
 using System;
@@ -43,9 +43,9 @@ namespace Lycoris.Quartz
         /// </summary>
         public System.Collections.Specialized.NameValueCollection Properties { get; } = new System.Collections.Specialized.NameValueCollection();
 
-        internal List<Type> SchedulerListenerTypes { get; } = new List<Type>();
-        internal List<Type> JobListenerTypes { get; } = new List<Type>();
-        internal List<Type> TriggerListenerTypes { get; } = new List<Type>();
+        internal List<Action<IQuartzBuilder>> SchedulerListenerConfigurations { get; } = new List<Action<IQuartzBuilder>>();
+        internal List<Action<IQuartzBuilder>> JobListenerConfigurations { get; } = new List<Action<IQuartzBuilder>>();
+        internal List<Action<IQuartzBuilder>> TriggerListenerConfigurations { get; } = new List<Action<IQuartzBuilder>>();
 
         /// <summary>
         /// ctor
@@ -58,7 +58,7 @@ namespace Lycoris.Quartz
         /// </summary>
         public QuartzBuilder AddSchedulerListener<T>() where T : SchedulerListener
         {
-            SchedulerListenerTypes.Add(typeof(T));
+            SchedulerListenerConfigurations.Add(quartz => quartz.AddSchedulerListener<T>());
             return this;
         }
 
@@ -67,7 +67,7 @@ namespace Lycoris.Quartz
         /// </summary>
         public QuartzBuilder AddJobListener<T>() where T : JobListener
         {
-            JobListenerTypes.Add(typeof(T));
+            JobListenerConfigurations.Add(quartz => quartz.AddJobListener<T>(Array.Empty<IMatcher<JobKey>>()));
             return this;
         }
 
@@ -76,7 +76,7 @@ namespace Lycoris.Quartz
         /// </summary>
         public QuartzBuilder AddTriggerListener<T>() where T : TriggerListener
         {
-            TriggerListenerTypes.Add(typeof(T));
+            TriggerListenerConfigurations.Add(quartz => quartz.AddTriggerListener<T>(Array.Empty<IMatcher<TriggerKey>>()));
             return this;
         }
 
